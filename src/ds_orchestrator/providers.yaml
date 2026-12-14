@@ -1,0 +1,94 @@
+# Описание веб-чатов. Всё, что зависит от вёрстки сайта, живёт здесь, а не в коде.
+# Свои правки кладите в ./providers.yaml в корне проекта (или DS_PROVIDERS_FILE):
+# они накладываются поверх этого файла по ключам. Проверить селекторы: ds-probe.
+#
+# Поля:
+#   url                — адрес нового чата
+#   login_url_markers  — подстроки URL, означающие «не залогинен»
+#   composer           — поле ввода (первый видимый)
+#   send_button        — кнопка «отправить»; пусто → Enter
+#   answer             — узел с отрендеренным Markdown ОТВЕТА ассистента
+#   exclude_within     — предки, внутри которых answer не считается ответом (блок «размышлений»)
+#   stop_button        — индикатор «идёт генерация» (кнопка Stop)
+#   continue_button_text — текст родной кнопки «Продолжить генерацию» (точное совпадение, regex)
+#   completion_url     — regex URL стрим-запроса генерации; пока он открыт — ответ не готов
+#   error_patterns     — короткий ответ с такой подстрокой = ошибка сервера, повторить запрос
+#   code_lang          — где UI пишет язык блока кода (шапка над <pre>)
+#   skip               — элементы интерфейса внутри ответа, которые не текст (кнопки Copy и т.п.)
+#   copy_button        — (опц.) кнопка «копировать ответ», ищется внутри message_container
+#   message_container  — (опц.) ближайший предок answer, содержащий кнопки сообщения
+
+deepseek:
+  url: https://chat.deepseek.com/
+  login_url_markers: ["/sign_in", "/login", "accounts.google.com"]
+  composer: ["textarea#chat-input", "textarea"]
+  send_button: []
+  answer: [".ds-markdown"]
+  exclude_within: [".ds-think-content", "[class*='think']"]
+  stop_button: []
+  continue_button_text: ["Continue", "Continue generating", "Продолжить", "继续", "继续生成"]
+  completion_url: "/api/v\\d+/chat/(completion|continue|regenerate|resume_stream|edit_message)"
+  error_patterns:
+    - "server is busy"
+    - "服务器繁忙"
+    - "сервер занят"
+    - "try again later"
+  code_lang: [".md-code-block-banner span", "[class*='code-block'] [class*='lang']"]
+  skip: [".md-code-block-banner", "[class*='code-block-banner']"]
+
+chatgpt:
+  url: https://chatgpt.com/
+  login_url_markers: ["/auth/", "auth.openai.com", "/log-in"]
+  composer: ["#prompt-textarea", "div[contenteditable='true']", "textarea"]
+  send_button: ["[data-testid='send-button']"]
+  answer: ["[data-message-author-role='assistant'] .markdown"]
+  exclude_within: []
+  stop_button: ["[data-testid='stop-button']"]
+  continue_button_text: ["Continue generating"]
+  completion_url: "/backend-api/(f/)?conversation(\\?|$)"
+  error_patterns: ["something went wrong", "network error"]
+  code_lang: ["pre div div:first-child"]
+  skip: ["pre button", "[class*='sticky']"]
+  message_container: "[data-message-author-role='assistant']"
+
+# Ниже — НЕ проверенные шаблоны. Запустите `ds-probe --provider qwen --send "привет"`
+# и поправьте селекторы в своём ./providers.yaml.
+qwen:
+  url: https://chat.qwen.ai/
+  login_url_markers: ["/auth", "/login", "/signin"]
+  composer: ["textarea#chat-input", "textarea"]
+  send_button: ["#send-message-button"]
+  answer: [".response-message-content .markdown-content-container", "[class*='markdown']"]
+  exclude_within: ["[class*='thinking']", "[class*='think']"]
+  stop_button: ["[class*='stop']"]
+  completion_url: "/api/(v\\d+/)?chat/completions"
+  error_patterns: ["rate limit", "try again"]
+  code_lang: ["[class*='lang']"]
+  skip: ["[class*='toolbar']"]
+
+kimi:
+  url: https://www.kimi.com/
+  login_url_markers: ["/login"]
+  composer: [".chat-input-editor", "div[contenteditable='true']", "textarea"]
+  send_button: [".send-button", "[class*='send-button']"]
+  answer: [".segment-assistant .markdown", "[class*='markdown']"]
+  exclude_within: ["[class*='thinking']", "[class*='think']"]
+  stop_button: ["[class*='stop']"]
+  completion_url: "/api/chat/.+/completion/stream"
+  error_patterns: ["try again"]
+  code_lang: ["[class*='lang']"]
+  skip: ["[class*='toolbar']"]
+
+# Шаблон для любого другого сайта.
+generic:
+  url: https://example.com/
+  login_url_markers: ["/login", "/signin", "/sign_in"]
+  composer: ["textarea", "div[contenteditable='true']", "div[role='textbox']"]
+  send_button: []
+  answer: ["[class*='markdown']"]
+  exclude_within: ["[class*='think']"]
+  stop_button: ["button[aria-label*='Stop' i]", "[data-testid*='stop']"]
+  completion_url: ""
+  error_patterns: []
+  code_lang: []
+  skip: []

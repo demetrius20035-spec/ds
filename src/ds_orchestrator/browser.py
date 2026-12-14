@@ -1,56 +1,83 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
+from datetime import datetime
+from pathlib import Path
 
-from playwright.sync_api import BrowserContext, Page, Playwright, sync_playwright
+from playwright.sync_api import Page, sync_playwright
 
 from .config import Settings
+from .page_scripts import CLIPBOARD_HOOK_JS
 
 
 @contextmanager
-def firefox_context(settings: Settings) -> Iterator[tuple[Playwright, BrowserContext, Page]]:
-    """Open Firefox with a persistent profile (survives Google OAuth cookies)."""
+def open_page(settings: Settings) -> Iterator[Page]:
+    """Yield a page in the configured browser.
+
+    firefox / chromium / chrome — Playwright's own browser with a persistent profile
+        (log in once with ds-login, cookies stay in the profile directory);
+    cdp — attach to a Chrome you started yourself with --remote-debugging-port.
+        Best option for Google sign-in, because it is a normal Chrome window.
+    """
     settings.ensure_dirs()
-    pw = sync_playwright().start()
-    try:
-        context = pw.firefox.launch_persistent_context(
-            user_data_dir=str(settings.browser_profile),
+    with sync_playwright() as pw:
+        if settings.browser == "cdp":
+            browser = pw.chromium.connect_over_cdp(settings.cdp_url)
+            context = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = context.new_page()
+            page.add_init_script(CLIPBOARD_HOOK_JS)
+            page.set_default_timeout(settings.navigation_timeout_ms)
+            try:
+                yield page
+            finally:
+                # Never close the user's own browser, only our tab.
+                try:
+                    page.close()
+                except Exception:
+                    pass
+            return
+
+        common = dict(
+            user_data_dir=str(settings.profile_dir),
             headless=settings.headless,
             viewport={"width": 1400, "height": 900},
             locale="ru-RU",
             accept_downloads=True,
         )
+        if settings.browser == "firefox":
+            context = pw.firefox.launch_persistent_context(**common)
+        elif settings.browser in {"chromium", "chrome"}:
+            context = pw.chromium.launch_persistent_context(
+                channel="chrome" if settings.browser == "chrome" else None,
+                args=["--disable-blink-features=AutomationControlled"],
+                ignore_default_args=["--enable-automation"],
+                **common,
+            )
+        else:
+            raise ValueError(
+                f"DS_BROWSER={settings.browser!r}: ожидается firefox | chromium | chrome | cdp"
+            )
+        context.add_init_script(CLIPBOARD_HOOK_JS)
         context.set_default_timeout(settings.navigation_timeout_ms)
-        page = context.pages[0] if context.pages else context.new_page()
-        yield pw, context, page
-    finally:
         try:
-            context.close()
-        except Exception:
-            pass
-        pw.stop()
+            page = context.pages[0] if context.pages else context.new_page()
+            yield page
+        finally:
+            try:
+                context.close()
+            except Exception:
+                pass
 
 
-def looks_logged_in(page: Page) -> bool:
-    """Heuristic: chat composer visible and we are not on a Google/login interstitial."""
-    url = page.url.lower()
-    if "accounts.google.com" in url:
-        return False
-    if "login" in url and "deepseek" in url:
-        return False
-    # DeepSeek chat textarea / contenteditable — selectors may drift; keep several fallbacks.
-    selectors = [
-        "textarea",
-        "[contenteditable='true']",
-        "div[role='textbox']",
-        "textarea#chat-input",
-    ]
-    for sel in selectors:
-        loc = page.locator(sel).first
-        try:
-            if loc.count() and loc.is_visible():
-                return True
-        except Exception:
-            continue
-    return False
+def dump_debug(page: Page, directory: Path, tag: str) -> Path | None:
+    """Screenshot + HTML of the page: the first thing to look at when selectors break."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base = directory / f"{stamp}-{tag}"
+        page.screenshot(path=str(base.with_suffix(".png")), full_page=False)
+        base.with_suffix(".html").write_text(page.content(), encoding="utf-8")
+        return base
+    except Exception:
+        return None
