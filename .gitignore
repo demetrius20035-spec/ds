@@ -11,6 +11,8 @@ venv/
 
 # Playwright / Firefox session — never commit
 browser_profile/
+browser_profile_*/
+chrome_cdp/
 .firefox_debug/
 
 # Runtime outputs
@@ -19,3 +21,4 @@ out/
 artifacts/
 state/
 *.log
+.pytest_cache/

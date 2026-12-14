@@ -1,82 +1,110 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+import time
 from pathlib import Path
 
 from rich.console import Console
 from rich.panel import Panel
 
-from .browser import firefox_context, looks_logged_in
+from .browser import dump_debug, open_page
+from .chat_client import ChatError, WebChatClient
 from .config import Settings
-from .deepseek import DeepSeekWebClient
 from .export_docs import write_markdown
 from .orchestrator import run_brief
+from .page_scripts import FIND_ANSWERS_JS
+from .providers import get_provider, load_providers
 
 console = Console()
 
 
-def login_main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description="Интерактивный Google-логин в DeepSeek (Firefox profile)."
-    )
+def _common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--provider", help="deepseek | chatgpt | qwen | kimi | … (DS_PROVIDER)")
     parser.add_argument(
-        "--profile",
-        type=Path,
-        default=None,
-        help="Путь к Firefox user_data_dir (по умолчанию ./browser_profile)",
+        "--browser",
+        choices=["firefox", "chromium", "chrome", "cdp"],
+        help="Браузер (DS_BROWSER). cdp — подключиться к запущенному Chrome",
     )
-    args = parser.parse_args(argv)
-    settings = Settings.from_env()
-    if args.profile:
-        settings.browser_profile = args.profile
-    settings.headless = False
+    parser.add_argument("--cdp-url", help="Адрес CDP, по умолчанию http://127.0.0.1:9222")
+    parser.add_argument("--profile", type=Path, help="Каталог профиля браузера")
+    parser.add_argument("--headless", action="store_true", help="Без окна (не для логина)")
 
-    settings.ensure_dirs()
+
+def _settings(args: argparse.Namespace) -> Settings:
+    s = Settings.from_env()
+    if args.provider:
+        s.provider = args.provider
+    if args.browser:
+        s.browser = args.browser
+    if args.cdp_url:
+        s.cdp_url = args.cdp_url
+        s.browser = "cdp"
+    if args.profile:
+        s.browser_profile = args.profile
+    if args.headless:
+        s.headless = True
+    return s
+
+
+def _spec(s: Settings):
+    try:
+        return get_provider(s.provider, s.providers_file, s.root)
+    except KeyError as exc:
+        console.print(f"[red]{exc.args[0]}[/red]")
+        sys.exit(1)
+
+
+def login_main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Ручной вход в веб-чат")
+    _common(parser)
+    args = parser.parse_args(argv)
+    settings = _settings(args)
+    settings.headless = False
+    spec = _spec(settings)
+    where = settings.cdp_url if settings.browser == "cdp" else settings.profile_dir
     console.print(
         Panel.fit(
-            "[bold]Google OAuth — только руками[/bold]\n\n"
-            "1. Откроется Firefox с профилем оркестратора.\n"
-            "2. Нажмите Sign in with Google и завершите вход.\n"
-            "3. Дождитесь чата DeepSeek, затем вернитесь в терминал и нажмите Enter.\n\n"
-            f"Профиль: [cyan]{settings.browser_profile}[/cyan]\n"
-            "[dim]Не используйте основной профиль Firefox, пока он открыт.[/dim]",
-            title="ds-login",
+            "[bold]Вход — только руками[/bold] (Google OAuth, капчи и 2FA не автоматизируются)\n\n"
+            f"1. Откроется {settings.browser} на {spec.url}\n"
+            "2. Войдите (через Google, почту или телефон).\n"
+            "3. Дождитесь окна чата и нажмите Enter здесь.\n\n"
+            f"Профиль/подключение: [cyan]{where}[/cyan]\n"
+            "[dim]Если Google пишет «браузер небезопасен» — войдите по почте/паролю "
+            "или используйте --browser cdp (см. README).[/dim]",
+            title=f"ds-login · {spec.name}",
         )
     )
-
-    with firefox_context(settings) as (_pw, _ctx, page):
-        page.goto(settings.chat_url, wait_until="domcontentloaded")
-        console.print(
-            "\n[yellow]Выполните вход в окне Firefox.[/yellow] "
-            "Когда увидите чат — нажмите Enter здесь…"
-        )
+    with open_page(settings) as page:
+        client = WebChatClient(page, settings, spec)
+        client.open_chat(wait_s=3)
+        console.print("\n[yellow]Выполните вход в окне браузера[/yellow], затем Enter…")
         try:
             input()
         except EOFError:
             console.print("[red]Нет интерактивного ввода.[/red]")
             sys.exit(1)
-
-        if looks_logged_in(page):
-            console.print("[bold green]Сессия сохранена.[/bold green] Дальше: ds-chat / ds-run")
+        if client.is_logged_in() or client.open_chat():
+            console.print("[bold green]Сессия есть.[/bold green] Дальше: ds-chat / ds-run")
         else:
+            shot = dump_debug(page, settings.debug_dir, f"login-{spec.name}")
             console.print(
-                "[yellow]Похоже, вход ещё не завершён.[/yellow] "
-                "Запустите ds-login снова или проверьте URL/селекторы."
+                "[yellow]Нет поля ввода: вход не завершён или изменилась вёрстка.[/yellow]\n"
+                f"Проверьте: ds-probe --provider {spec.name}"
+                + (f"\nСкриншот: {shot}.png" if shot else "")
             )
             sys.exit(2)
 
 
 def chat_main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Один запрос к DeepSeek web + auto-continue")
+    parser = argparse.ArgumentParser(description="Один запрос к веб-чату + авто-продолжение")
     parser.add_argument("prompt", nargs="?", help="Текст запроса")
     parser.add_argument("-f", "--file", type=Path, help="Прочитать промпт из файла")
     parser.add_argument("-o", "--out", type=Path, default=None, help="Куда сохранить ответ")
-    parser.add_argument(
-        "--no-new-chat",
-        action="store_true",
-        help="Не нажимать New chat",
-    )
+    parser.add_argument("--chat-url", help="Продолжить существующий чат по его URL")
+    parser.add_argument("--no-contract", action="store_true", help="Не добавлять правила маркеров")
+    _common(parser)
     args = parser.parse_args(argv)
 
     if args.file:
@@ -86,34 +114,133 @@ def chat_main(argv: list[str] | None = None) -> None:
     else:
         parser.error("Укажите prompt или --file")
 
-    settings = Settings.from_env()
-    settings.ensure_dirs()
+    settings = _settings(args)
+    spec = _spec(settings)
     out = args.out or (settings.work_dir / "last_chat.md")
-
-    with firefox_context(settings) as (_pw, _ctx, page):
-        client = DeepSeekWebClient(page, settings)
-        client.open_chat(new_chat=not args.no_new_chat)
-        if not looks_logged_in(page):
-            console.print("[red]Нет сессии. Сначала: ds-login[/red]")
+    with open_page(settings) as page:
+        client = WebChatClient(page, settings, spec)
+        if not client.open_chat(args.chat_url):
+            console.print(f"[red]Нет сессии. Сначала: ds-login --provider {spec.name}[/red]")
             sys.exit(2)
         console.print("[cyan]Ждём ответ…[/cyan]")
-        turn = client.ask(prompt)
+        try:
+            turn = client.ask(prompt, with_contract=not args.no_contract)
+        except ChatError as exc:
+            shot = dump_debug(page, settings.debug_dir, "chat")
+            console.print(f"[red]{exc}[/red]" + (f"\nСкриншот: {shot}.png" if shot else ""))
+            sys.exit(3)
         write_markdown(turn.response, out)
-        console.print(
-            f"[green]OK[/green] continues={turn.continues_used} → {out}"
-        )
+        console.print(f"[green]OK[/green] продолжений={turn.continues_used} → {out}")
         console.print(turn.response[:2000] + ("…" if len(turn.response) > 2000 else ""))
 
 
 def run_main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Прогон brief.yaml через DeepSeek web")
+    parser = argparse.ArgumentParser(description="Прогон brief.yaml через веб-чат")
     parser.add_argument("brief", type=Path, help="Путь к brief.yaml")
+    parser.add_argument("--only", nargs="+", metavar="ID", help="Переделать только эти главы")
+    parser.add_argument("--restart", action="store_true", help="Игнорировать state.json")
+    parser.add_argument("--fail-fast", action="store_true", help="Остановиться на первой ошибке")
+    parser.add_argument("--no-exec", action="store_true", help="Не запускать скрипты из ответов")
+    _common(parser)
     args = parser.parse_args(argv)
     if not args.brief.exists():
         console.print(f"[red]Нет файла:[/red] {args.brief}")
         sys.exit(1)
-    run_brief(args.brief, Settings.from_env())
+    settings = _settings(args)
+    if args.no_exec:
+        settings.run_artifacts = False
+    try:
+        run_brief(
+            args.brief,
+            settings,
+            provider=args.provider,
+            only=args.only,
+            restart=args.restart,
+            fail_fast=args.fail_fast,
+        )
+    except ChatError as exc:
+        console.print(f"[red]{exc}[/red]")
+        sys.exit(2)
+
+
+def probe_main(argv: list[str] | None = None) -> None:
+    """Shows which selectors match — for adapting providers.yaml to a changed site."""
+    parser = argparse.ArgumentParser(description="Диагностика селекторов провайдера")
+    parser.add_argument("--send", help="Отправить тестовое сообщение и разобрать ответ")
+    parser.add_argument("--list", action="store_true", help="Показать известных провайдеров")
+    _common(parser)
+    args = parser.parse_args(argv)
+    settings = _settings(args)
+    if args.list:
+        for name, data in sorted(load_providers(settings.providers_file, settings.root).items()):
+            console.print(f"[cyan]{name:10}[/cyan] {data.get('url')}")
+        return
+    spec = _spec(settings)
+    out_dir = settings.work_dir / "probe"
+    with open_page(settings) as page:
+        client = WebChatClient(page, settings, spec)
+        requests: list[str] = []
+        page.on(
+            "request",
+            lambda r: requests.append(f"{r.method} {r.url}")
+            if r.resource_type in {"fetch", "xhr", "eventsource", "websocket"}
+            else None,
+        )
+        ready = client.open_chat()
+        console.print(f"URL: {page.url}")
+        console.print(f"Страница логина: {client.on_login_page()}  Поле ввода найдено: {ready}")
+        for group in ("composer", "send_button", "stop_button", "answer"):
+            for sel in getattr(spec, group):
+                try:
+                    n = page.locator(sel).count()
+                except Exception as exc:
+                    n = f"ошибка селектора: {exc}"
+                console.print(f"  {group:12} {sel!r:60} → {n}")
+        if not args.send:
+            shot = dump_debug(page, out_dir, spec.name)
+            console.print(f"Снимок страницы: {shot}.png / .html" if shot else "")
+            return
+        if not ready:
+            console.print("[red]Нет поля ввода — сначала ds-login[/red]")
+            sys.exit(2)
+        requests.clear()
+        before = client.answer_state()
+        t0 = time.monotonic()
+        client.send(args.send)
+        busy_seen = False
+        try:
+            while time.monotonic() - t0 < 30:
+                busy_seen |= client.is_generating()
+                if client.answer_state()[0] > before[0]:
+                    break
+                page.wait_for_timeout(300)
+            client.wait_for_answer(*before)
+        except ChatError as exc:
+            console.print(f"[red]{exc}[/red]")
+        took = time.monotonic() - t0
+        console.print(f"Ответ за {took:.1f} с; сигнал генерации виден: {busy_seen}")
+        nodes = page.evaluate(
+            f"(o) => ({FIND_ANSWERS_JS.strip()})(o).map(n => n.outerHTML.slice(0, 3000))",
+            {"answer": spec.answer, "exclude": spec.exclude_within},
+        )
+        console.print(f"Узлов ответа: {len(nodes)}")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / f"{spec.name}-answer.html").write_text(
+            "\n\n<!-- ---- -->\n\n".join(nodes), encoding="utf-8"
+        )
+        md = client.extract_markdown()
+        (out_dir / f"{spec.name}-answer.md").write_text(md, encoding="utf-8")
+        console.print(Panel(md[:1500] or "(пусто)", title="Markdown ответа"))
+        if spec.completion_url:
+            rx = re.compile(spec.completion_url)
+            hits = [r for r in requests if rx.search(r)]
+            console.print(f"Запросы под completion_url: {len(hits)}")
+        console.print("[bold]Сетевые запросы во время ответа[/bold] (ищите стрим генерации):")
+        for r in requests[:40]:
+            console.print(f"  {r}")
+        shot = dump_debug(page, out_dir, spec.name)
+        console.print(f"Файлы диагностики: {out_dir}")
 
 
 if __name__ == "__main__":
-    console.print("Используйте: ds-login | ds-chat | ds-run")
+    console.print("Используйте: ds-login | ds-chat | ds-run | ds-probe")

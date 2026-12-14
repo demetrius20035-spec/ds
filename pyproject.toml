@@ -1,7 +1,7 @@
 [project]
 name = "ds-orchestrator"
-version = "0.1.0"
-description = "Local orchestrator that drives DeepSeek web chat via Firefox/Playwright"
+version = "0.2.0"
+description = "Local orchestrator that drives web LLM chats (DeepSeek, ChatGPT, …) via Playwright"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -18,12 +18,14 @@ export = [
 ]
 dev = [
     "ruff>=0.4",
+    "pytest>=8",
 ]
 
 [project.scripts]
 ds-login = "ds_orchestrator.cli:login_main"
 ds-run = "ds_orchestrator.cli:run_main"
 ds-chat = "ds_orchestrator.cli:chat_main"
+ds-probe = "ds_orchestrator.cli:probe_main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -31,6 +33,12 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+ds_orchestrator = ["providers.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100

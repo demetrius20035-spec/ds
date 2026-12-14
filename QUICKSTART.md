@@ -1,63 +1,9 @@
-# Quickstart — DeepSeek Web Orchestrator
+# Quickstart — Web Chat Orchestrator
 
-Локальный оркестратор превращает веб-чат DeepSeek в «кривой API»: шлёт промпты через Firefox/Playwright, сам продолжает обрезанные ответы, вытаскивает Python-блоки, гоняет их локально и собирает Markdown / DOCX / PDF.
-
-## Какие боли закрываем
-
-| Проблема веб-версии | Что делает оркестратор |
-|---|---|
-| Ответ обрывается (~длинный текст) | Auto-continue по маркерам `<<<CONTINUE>>>` / `<<<END>>>` и склейка |
-| Текст после «Продолжай» собирается руками | Всё пишется в `work/` и `out/` |
-| Нет бинарников (картинки, таблицы) | Из ответа вырезаются ` ```python``` `, скрипты запускаются локально в `artifacts/` |
-| Нет оркестрации PDF/Word | После глав: сборка `.md` → `.docx` (и PDF через pandoc, если есть) |
-
-Архитектура: **DeepSeek web = мозг**, **локальный Python = руки**.
-
-```
-brief.yaml → Orchestrator → Playwright/Firefox → DeepSeek Chat
-                              ↓
-                    work/<job>/*.md + state.json
-                              ↓
-              artifacts/ (скрипты → png/xlsx/…) → out/*.md|.docx|.pdf
-```
-
----
-
-## Google OAuth + Firefox
-
-Автоматизировать «Sign in with Google» **нельзя** (капча, 2FA, антибот). Правильный путь:
-
-1. Playwright поднимает **свой** Firefox с профилем `browser_profile/` (это не ваш обычный Firefox).
-2. Один раз вручную входите через Google в открывшемся окне (`ds-login`).
-3. Cookies сохраняются → дальше `ds-chat` / `ds-run` работают без повторного входа.
-
-### Почему не цепляемся к «живому» Firefox
-
-- Пока Firefox открыт с тем же профилем — профиль **залочен**.
-- У Playwright свой билд Firefox; чужой профиль часто капризничает.
-- **Рекомендуется:** `ds-login` в `browser_profile/`.
-- **Опционально:** закрыть Firefox и скопировать профиль (см. ниже).
-
-### Копия профиля основного Firefox (опционально)
-
-Firefox должен быть **полностью закрыт**.
-
-```powershell
-# Скрипт из репозитория
-cd F:\proj\ds
-.\scripts\copy_firefox_profile.ps1
-
-# Или вручную:
-# %APPDATA%\Mozilla\Firefox\Profiles\<id>.default-release  →  F:\proj\ds\browser_profile
-```
-
-Переменная окружения (если профиль лежит не в `./browser_profile`):
-
-```powershell
-$env:DS_FIREFOX_PROFILE = "F:\path\to\profile"
-```
-
-Если после копии DeepSeek всё равно просит логин — используйте `ds-login`.
+Оркестратор превращает веб-чат (DeepSeek, ChatGPT, Qwen, Kimi…) в «кривой API»: шлёт промпты
+через Playwright, сам продолжает обрезанные ответы, вытаскивает Python-блоки, запускает их
+локально и собирает Markdown / DOCX / PDF. Подробности, вход через Google и настройка
+селекторов описаны в [README.md](README.md).
 
 ---
 
@@ -81,6 +27,7 @@ python -c "import playwright, yaml, rich; print('ok', rich.__version__)"
 ds-login --help
 ds-chat --help
 ds-run --help
+ds-probe --list
 where.exe python
 ```
 
@@ -234,104 +181,18 @@ which python
 cd F:\proj\ds
 .\.venv\Scripts\Activate.ps1
 
-# 1) Интерактивный Google-логин (один раз)
+# 1) Вход (один раз). Если Google не пускает — см. README, раздел «Вход через Google» (вариант CDP)
 ds-login
-# В окне Firefox: Sign in with Google → дождаться чата → Enter в терминале
 
-# 2) Разовый чат с авто-продолжением
-ds-chat "Напиши короткий тест и заверши <<<END>>>"
+# 2) Проверка, что селекторы живы
+ds-probe --send "Скажи привет"
 
-# 3) Полный прогон по brief
+# 3) Разовый чат
+ds-chat "Напиши короткий тест"
+
+# 4) Полный прогон по brief
 ds-run examples\brief.yaml
 ```
-
-Полезные флаги `ds-chat`:
-
-```powershell
-ds-chat -f prompt.txt -o work\my_reply.md
-ds-chat --no-new-chat "продолжи в том же чате…"
-```
-
----
-
-## Команды CLI
-
-| Команда | Назначение |
-|---|---|
-| `ds-login` | Ручной Google-вход, сохранение сессии в `browser_profile/` |
-| `ds-chat "..."` | Один запрос + auto-continue → файл в `work/` |
-| `ds-run examples/brief.yaml` | Главы по плану → артефакты → `out/*.md` + `.docx` (+ PDF если есть pandoc) |
-
----
-
-## Контракт промптов (обрыв длинного текста)
-
-Оркестратор добавляет к запросу системный контракт. Модель должна:
-
-- при нехватке места закончить на границе секции и написать  
-  `<<<CONTINUE id=<короткий_id> next="<с чего продолжить>">>>`
-- когда задача полностью готова — последней строкой  
-  `<<<END>>>`
-- для графиков/таблиц отдавать исполняемый Python в ` ```python ``` ` с путём сохранения в `artifacts/`
-
-Клиент сам шлёт «продолжи…», склеивает чанки (с анти-дублем overlap) до `<<<END>>>` или лимита циклов (`DS_MAX_CONTINUES`, по умолчанию 12).
-
----
-
-## Структура проекта
-
-```
-src/ds_orchestrator/
-  browser.py       # Firefox persistent context
-  deepseek.py      # send / wait / scrape / continue
-  artifacts.py     # вырезать ```python``` и запустить локально
-  export_docs.py   # md → docx (+ pandoc PDF)
-  orchestrator.py  # brief.yaml → главы → сборка
-  cli.py           # ds-login / ds-chat / ds-run
-  config.py        # пути, маркеры, контракт
-examples/brief.yaml
-scripts/copy_firefox_profile.ps1
-work/              # черновики чата, state.json по job
-out/               # финальные документы
-artifacts/         # скрипты и бинарники от модели
-browser_profile/   # сессия Firefox (gitignore!)
-.venv/             # виртуальное окружение
-```
-
----
-
-## Переменные окружения
-
-| Переменная | Смысл | По умолчанию |
-|---|---|---|
-| `DS_FIREFOX_PROFILE` | Каталог профиля Firefox для Playwright | `./browser_profile` |
-| `DS_HEADLESS` | `1`/`true` — без окна (логин так не делать) | выкл. |
-| `DS_MAX_CONTINUES` | Макс. число «продолжи» на один ответ | `12` |
-| `DS_STREAM_IDLE_MS` | Сколько мс текст должен не меняться, чтобы считать генерацию законченной | `2500` |
-
----
-
-## Пример brief.yaml
-
-См. `examples/brief.yaml`. Минимально:
-
-```yaml
-name: sample-article
-title: Заголовок документа
-topic: Тема для всех глав
-
-chapters:
-  - id: ch01
-    title: Введение
-    prompt: |
-      Напиши введение… В конце маркеры по контракту.
-  - id: ch02
-    title: Практика
-    prompt: |
-      … плюс блок ```python```, сохраняющий файл в artifacts/
-```
-
-Повторный `ds-run` того же `name` **пропускает** главы со `status: done` в `work/<name>/state.json`.
 
 ---
 
@@ -339,19 +200,12 @@ chapters:
 
 | Симптом | Что сделать |
 |---|---|
-| «Нет сессии» / редирект на Google | `ds-login` ещё раз (headed, не headless) |
-| Не найдено поле ввода чата | DOM DeepSeek сменился — поправить селекторы в `deepseek.py` |
-| Firefox profile locked | Закрыть обычный Firefox, не шарить один профиль на два процесса |
-| Activate.ps1 запрещён | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` или вызывать `.venv\Scripts\…` напрямую |
-| DOCX не собрался | `pip install -e ".[export]"` (нужен `python-docx`) |
-| PDF пропущен | Установить [pandoc](https://pandoc.org/) и добавить в PATH |
-| Скрипт артефакта упал | Оркестратор шлёт traceback модели на fix; смотрите `artifacts/<job>/` |
-
----
-
-## Важно помнить
-
-- Это **не** официальный API: ToS, rate limit, хрупкий DOM.
-- Google-логин — **только руками**, один раз на профиль оркестратора.
-- `browser_profile/` не коммитить (уже в `.gitignore`).
-- Для продакшена надёжнее официальный DeepSeek API; транспорт `chat()` можно будет заменить, пайплайн артефактов останется тем же.
+| «Нет сессии» / редирект на логин | `ds-login` ещё раз (с окном, не headless) |
+| Google: «браузер небезопасен» | `--browser cdp` с вашим Chrome или вход по почте (README) |
+| Нет поля ввода / пустой ответ / таймаут | `ds-probe --send "привет"`, поправить `./providers.yaml`; скриншот и HTML лежат в `work/debug/` |
+| Ответ обрезается слишком рано | Проверьте `completion_url` через `ds-probe` или увеличьте `DS_STREAM_IDLE_MS` |
+| Profile locked | Закрыть другие окна с тем же профилем |
+| DOCX не собрался | Поставить pandoc или `pip install -e ".[export]"` |
+| PDF пропущен | LibreOffice (`soffice`) или pandoc + xelatex |
+| Скрипт артефакта упал | Модель получает traceback и исправляет код; итоговые ошибки — в `work/<job>/state.json` (`artifact_errors`) |
+| Надо переделать одну главу | `ds-run brief.yaml --only ch02` |
