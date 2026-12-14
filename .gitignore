@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+.DS_Store
+
+# Playwright / Firefox session — never commit
+browser_profile/
+.firefox_debug/
+
+# Runtime outputs
+work/
+out/
+artifacts/
+state/
+*.log

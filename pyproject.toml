@@ -1,0 +1,37 @@
+[project]
+name = "ds-orchestrator"
+version = "0.1.0"
+description = "Local orchestrator that drives DeepSeek web chat via Firefox/Playwright"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "playwright>=1.40",
+    "pyyaml>=6.0",
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+export = [
+    "python-docx>=1.1",
+    "openpyxl>=3.1",
+    "markdown>=3.5",
+]
+dev = [
+    "ruff>=0.4",
+]
+
+[project.scripts]
+ds-login = "ds_orchestrator.cli:login_main"
+ds-run = "ds_orchestrator.cli:run_main"
+ds-chat = "ds_orchestrator.cli:chat_main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
