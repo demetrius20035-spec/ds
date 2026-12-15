@@ -13,7 +13,8 @@ from .browser import dump_debug, open_page
 from .chat_client import ChatError, WebChatClient
 from .config import Settings
 from .export_docs import write_markdown
-from .orchestrator import run_brief
+from .metrics import measure
+from .orchestrator import load_brief, run_brief
 from .page_scripts import FIND_ANSWERS_JS
 from .providers import get_provider, load_providers
 
@@ -104,6 +105,13 @@ def chat_main(argv: list[str] | None = None) -> None:
     parser.add_argument("-o", "--out", type=Path, default=None, help="Куда сохранить ответ")
     parser.add_argument("--chat-url", help="Продолжить существующий чат по его URL")
     parser.add_argument("--no-contract", action="store_true", help="Не добавлять правила маркеров")
+    parser.add_argument(
+        "--preamble", type=Path, help="Мастер-промпт (файл); повторяется в каждом новом чате"
+    )
+    parser.add_argument(
+        "--continue-mode", choices=["auto", "same_chat", "new_chat"],
+        help="Как продолжать оборванный ответ (по умолчанию auto)",
+    )
     _common(parser)
     args = parser.parse_args(argv)
 
@@ -124,13 +132,22 @@ def chat_main(argv: list[str] | None = None) -> None:
             sys.exit(2)
         console.print("[cyan]Ждём ответ…[/cyan]")
         try:
-            turn = client.ask(prompt, with_contract=not args.no_contract)
+            turn = client.ask(
+                prompt,
+                preamble=args.preamble.read_text(encoding="utf-8") if args.preamble else None,
+                with_contract=not args.no_contract,
+                continue_mode=args.continue_mode,
+            )
         except ChatError as exc:
             shot = dump_debug(page, settings.debug_dir, "chat")
             console.print(f"[red]{exc}[/red]" + (f"\nСкриншот: {shot}.png" if shot else ""))
             sys.exit(3)
         write_markdown(turn.response, out)
-        console.print(f"[green]OK[/green] продолжений={turn.continues_used} → {out}")
+        console.print(
+            f"[green]OK[/green] продолжений={turn.continues_used} "
+            f"(новых чатов {turn.new_chats}) → {out}"
+            + ("" if turn.complete else " [yellow](возможно, неполный)[/yellow]")
+        )
         console.print(turn.response[:2000] + ("…" if len(turn.response) > 2000 else ""))
 
 
@@ -141,6 +158,10 @@ def run_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--restart", action="store_true", help="Игнорировать state.json")
     parser.add_argument("--fail-fast", action="store_true", help="Остановиться на первой ошибке")
     parser.add_argument("--no-exec", action="store_true", help="Не запускать скрипты из ответов")
+    parser.add_argument(
+        "--dozhim", action="store_true", help="Сделать проход дожима по quotas без новых глав"
+    )
+    parser.add_argument("--continue-mode", choices=["auto", "same_chat", "new_chat"])
     _common(parser)
     args = parser.parse_args(argv)
     if not args.brief.exists():
@@ -149,6 +170,8 @@ def run_main(argv: list[str] | None = None) -> None:
     settings = _settings(args)
     if args.no_exec:
         settings.run_artifacts = False
+    if args.continue_mode:
+        settings.continue_mode = args.continue_mode
     try:
         run_brief(
             args.brief,
@@ -157,6 +180,7 @@ def run_main(argv: list[str] | None = None) -> None:
             only=args.only,
             restart=args.restart,
             fail_fast=args.fail_fast,
+            force_dozhim=args.dozhim,
         )
     except ChatError as exc:
         console.print(f"[red]{exc}[/red]")
@@ -242,5 +266,51 @@ def probe_main(argv: list[str] | None = None) -> None:
         console.print(f"Файлы диагностики: {out_dir}")
 
 
+def measure_main(argv: list[str] | None = None) -> None:
+    """Word counts per section and quota deficits for any Markdown file."""
+    parser = argparse.ArgumentParser(description="Замер склеенного Markdown (слова, формулы…)")
+    parser.add_argument("file", type=Path, help="Markdown-файл")
+    parser.add_argument("--brief", type=Path, help="brief.yaml с quotas")
+    parser.add_argument("--level", type=int, default=None, help="Уровень заголовков разделов")
+    args = parser.parse_args(argv)
+    quotas = dict(load_brief(args.brief).get("quotas") or {}) if args.brief else {}
+    if args.level:
+        quotas["section_level"] = args.level
+    report = measure(args.file.read_text(encoding="utf-8"), quotas)
+    console.print(report.table())
+
+
+def stats_main(argv: list[str] | None = None) -> None:
+    """How long answers really are, per provider and kind (start / continue / new chat)."""
+    import json
+    import statistics
+    from collections import defaultdict
+
+    parser = argparse.ArgumentParser(description="Статистика длины ответов из work/stats.jsonl")
+    parser.add_argument("--file", type=Path, default=None)
+    parser.add_argument("--by-hour", action="store_true", help="Разбить по часам суток")
+    args = parser.parse_args(argv)
+    path = args.file or Settings.from_env().stats_file
+    if not path.exists():
+        console.print(f"[yellow]Нет данных: {path}[/yellow]")
+        return
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            key = (r["provider"], r["kind"]) + ((r["hour"],) if args.by_hour else ())
+            groups[key].append(r)
+    head = "провайдер   вид                  " + ("час " if args.by_hour else "")
+    console.print(head + "   n  медиана слов  макс слов  с END")
+    for key in sorted(groups):
+        rows = groups[key]
+        w = [r["words"] for r in rows]
+        ended = sum(r["end"] for r in rows)
+        label = f"{key[0]:11} {key[1]:20} " + (f"{key[2]:>3} " if args.by_hour else "")
+        console.print(
+            f"{label}{len(rows):4}  {statistics.median(w):12.0f}  {max(w):9}  {ended:5}"
+        )
+
+
 if __name__ == "__main__":
-    console.print("Используйте: ds-login | ds-chat | ds-run | ds-probe")
+    console.print("Используйте: ds-login | ds-chat | ds-run | ds-probe | ds-measure | ds-stats")

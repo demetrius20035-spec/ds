@@ -134,7 +134,10 @@ DOM_TO_MARKDOWN_JS = r"""
       case "PRE": {
         const lang = langOf(el);
         const code = (el.querySelector("code") || el).textContent.replace(/\n+$/, "");
-        return "\n\n```" + lang + "\n" + code + "\n```\n\n";
+        // a block that itself contains ``` needs a longer fence
+        const runs = code.match(/`{3,}/g) || [];
+        const fence = "`".repeat(Math.max(3, ...runs.map(r => r.length + 1)));
+        return "\n\n" + fence + lang + "\n" + code + "\n" + fence + "\n\n";
       }
       case "CODE": return "`" + el.textContent + "`";
       case "H1": case "H2": case "H3": case "H4": case "H5": case "H6":

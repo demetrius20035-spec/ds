@@ -1,6 +1,6 @@
 [project]
 name = "ds-orchestrator"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local orchestrator that drives web LLM chats (DeepSeek, ChatGPT, …) via Playwright"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,6 +26,8 @@ ds-login = "ds_orchestrator.cli:login_main"
 ds-run = "ds_orchestrator.cli:run_main"
 ds-chat = "ds_orchestrator.cli:chat_main"
 ds-probe = "ds_orchestrator.cli:probe_main"
+ds-measure = "ds_orchestrator.cli:measure_main"
+ds-stats = "ds_orchestrator.cli:stats_main"
 
 [build-system]
 requires = ["setuptools>=68"]
