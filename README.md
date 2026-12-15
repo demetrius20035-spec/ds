@@ -29,9 +29,9 @@ brief.yaml → orchestrator → браузер (Playwright) → веб-чат
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[export]"
-playwright install firefox      # или chromium
+# браузер не нужно ставить: по умолчанию используется ваш Chrome/Edge
 
-ds-login                         # один раз войти руками
+ds-login                         # откроет ваш Chrome/Edge — войдите (можно через Google), Enter
 ds-chat "Кратко опиши архитектуру оркестратора"
 ds-run examples/brief.yaml
 ```
@@ -113,11 +113,11 @@ Google не пускает в браузер, которым управляет 
    печатает запросы и читает ответы. `navigator.webdriver` при этом остаётся `false`.
 
 ```powershell
-ds-login --provider qwen --browser cdp      # откроет Chrome на чате, войдите, Enter
-ds-run examples\referat\brief.yaml --provider qwen --browser cdp
+ds-login --provider qwen      # откроет Chrome на чате, войдите, Enter
+ds-run examples\referat\brief.yaml --provider qwen
 ```
 
-Чтобы не писать `--browser cdp` каждый раз: `setx DS_BROWSER cdp` (новое окно консоли).
+Это режим по умолчанию, флаг `--browser cdp` можно не писать.
 
 - Вход сохраняется в `chrome_cdp/`. Если окно закрыть, `ds-run --browser cdp` сам
   запустит Chrome с тем же профилем, и входить заново не придётся.
@@ -178,7 +178,7 @@ ds-probe --provider deepseek --send "привет" # отправить, раз�
 |---|---|---|
 | `DS_PROVIDER` | сайт из providers.yaml | `deepseek` |
 | `DS_PROVIDERS_FILE` | доп. файл с провайдерами | `./providers.yaml` |
-| `DS_BROWSER` | `firefox` / `chromium` / `chrome` / `cdp` | `firefox` |
+| `DS_BROWSER` | `cdp` (ваш Chrome/Edge) / `firefox` / `chromium` / `chrome` (под управлением Playwright, Google туда не пускает) | `cdp` |
 | `DS_CDP_URL` | адрес отладки Chrome | `http://127.0.0.1:9222` |
 | `DS_CHROME_EXE` | путь к chrome.exe / msedge.exe для cdp | ищется сам |
 | `DS_PROFILE` (`DS_FIREFOX_PROFILE`) | каталог профиля | `./browser_profile[_<браузер>]` |

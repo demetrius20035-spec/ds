@@ -181,9 +181,8 @@ which python
 cd F:\proj\ds
 .\.venv\Scripts\Activate.ps1
 
-# 1) Вход (один раз). Через Google — только так (обычный Chrome, программа подключится позже):
-ds-login --browser cdp
-setx DS_BROWSER cdp      # чтобы дальше не писать --browser cdp (в новом окне консоли)
+# 1) Вход (один раз), в том числе через Google:
+ds-login                 # откроет ваш Chrome/Edge (не Firefox!) — войдите, затем Enter
 
 # 2) Проверка, что селекторы живы
 ds-probe --send "Скажи привет"
@@ -202,7 +201,7 @@ ds-run examples\brief.yaml
 | Симптом | Что сделать |
 |---|---|
 | «Нет сессии» / редирект на логин | `ds-login` ещё раз (с окном, не headless) |
-| Google: «браузер небезопасен» | `ds-login --browser cdp`, затем `ds-run … --browser cdp` (README, «Вход через Google») |
+| Google: «браузер небезопасен», открылся Firefox | Старая версия или задано `DS_BROWSER=firefox`: обновите код, `pip install -e .`, проверьте `echo %DS_BROWSER%` |
 | cdp: «порт не отвечает» | Закрыть окна Chrome с профилем `chrome_cdp` и повторить; либо `--exe` с путём к chrome.exe |
 | Нет поля ввода / пустой ответ / таймаут | `ds-probe --send "привет"`, поправить `./providers.yaml`; скриншот и HTML лежат в `work/debug/` |
 | Ответ обрезается слишком рано | Проверьте `completion_url` через `ds-probe` или увеличьте `DS_STREAM_IDLE_MS` |

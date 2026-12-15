@@ -102,7 +102,7 @@ def login_main(argv: list[str] | None = None) -> None:
                 "3. Дождитесь окна чата и нажмите Enter здесь.\n\n"
                 f"Профиль: [cyan]{settings.profile_dir}[/cyan]\n"
                 "[yellow]Через Google здесь не войти[/yellow] («браузер небезопасен»): "
-                "для Google используйте [bold]ds-login --browser cdp[/bold].",
+                "для Google запустите [bold]ds-login[/bold] без --browser (ваш Chrome/Edge).",
                 title=f"ds-login · {spec.name}",
             )
         )
@@ -112,7 +112,7 @@ def login_main(argv: list[str] | None = None) -> None:
             client.open_chat(wait_s=3)
             _wait_enter("\n[yellow]Выполните вход в окне браузера[/yellow], затем Enter…")
         if client.is_logged_in() or client.open_chat():
-            hint = " --browser cdp" if settings.browser == "cdp" else ""
+            hint = ""
             console.print(
                 f"[bold green]Сессия есть.[/bold green] Дальше: ds-chat{hint} / ds-run{hint}"
             )
@@ -145,7 +145,7 @@ def chrome_main(argv: list[str] | None = None) -> None:
         f"[green]{info.get('Browser', 'Chrome')}[/green] слушает {settings.cdp_url}, "
         f"профиль {chrome_profile_dir(settings)}\n"
         "Войдите в чат в этом окне (Google работает), окно не закрывайте, затем:\n"
-        "  ds-run brief.yaml --browser cdp   (или set DS_BROWSER=cdp)"
+        "  ds-run brief.yaml"
     )
 
 
