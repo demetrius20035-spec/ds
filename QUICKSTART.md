@@ -181,8 +181,9 @@ which python
 cd F:\proj\ds
 .\.venv\Scripts\Activate.ps1
 
-# 1) Вход (один раз). Если Google не пускает — см. README, раздел «Вход через Google» (вариант CDP)
-ds-login
+# 1) Вход (один раз). Через Google — только так (обычный Chrome, программа подключится позже):
+ds-login --browser cdp
+setx DS_BROWSER cdp      # чтобы дальше не писать --browser cdp (в новом окне консоли)
 
 # 2) Проверка, что селекторы живы
 ds-probe --send "Скажи привет"
@@ -201,7 +202,8 @@ ds-run examples\brief.yaml
 | Симптом | Что сделать |
 |---|---|
 | «Нет сессии» / редирект на логин | `ds-login` ещё раз (с окном, не headless) |
-| Google: «браузер небезопасен» | `--browser cdp` с вашим Chrome или вход по почте (README) |
+| Google: «браузер небезопасен» | `ds-login --browser cdp`, затем `ds-run … --browser cdp` (README, «Вход через Google») |
+| cdp: «порт не отвечает» | Закрыть окна Chrome с профилем `chrome_cdp` и повторить; либо `--exe` с путём к chrome.exe |
 | Нет поля ввода / пустой ответ / таймаут | `ds-probe --send "привет"`, поправить `./providers.yaml`; скриншот и HTML лежат в `work/debug/` |
 | Ответ обрезается слишком рано | Проверьте `completion_url` через `ds-probe` или увеличьте `DS_STREAM_IDLE_MS` |
 | Profile locked | Закрыть другие окна с тем же профилем |
