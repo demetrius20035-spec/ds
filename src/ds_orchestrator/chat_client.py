@@ -1,16 +1,28 @@
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from playwright.sync_api import Locator, Page, Request
 from rich.console import Console
 
 from .config import SYSTEM_CONTRACT, Settings
+from .metrics import count_words, outline
 from .page_scripts import ANSWER_STATE_JS, DOM_TO_MARKDOWN_JS
 from .providers import ProviderSpec
-from .textutil import has_end, looks_truncated, merge_chunks, parse_continue, strip_markers
+from .textutil import (
+    cut_to_boundary,
+    fence_state,
+    has_end,
+    looks_truncated,
+    merge_chunks,
+    parse_continue,
+    strip_markers,
+    tail_excerpt,
+)
 
 console = Console(stderr=True)
 
@@ -29,7 +41,49 @@ class ChatTurn:
     response: str
     continues_used: int = 0
     chunks: list[str] = field(default_factory=list)
-    complete: bool = True  # False when we gave up continuing (limit reached)
+    complete: bool = True  # False when we gave up continuing (limit / no progress)
+    new_chats: int = 0  # continuations sent as a fresh chat
+
+
+def compose(*parts: str | None) -> str:
+    return "\n\n---\n\n".join(p.strip() for p in parts if p and p.strip())
+
+
+def _code_note(text: str) -> str:
+    st = fence_state(text)
+    if not st:
+        return ""
+    return (
+        f" Обрыв пришёлся внутри блока {st[0]}{st[1]} — продолжай его содержимое,"
+        " не открывая блок заново."
+    )
+
+
+def same_chat_continue_prompt(text: str, hint: str = "") -> str:
+    return (
+        "ПРОДОЛЖАЙ С МЕСТА ОБРЫВА. Это снова полный длинный ответ, а не краткое дополнение.\n"
+        "Последние строки перед обрывом:\n«««\n"
+        f"{tail_excerpt(text)}\n»»»\n"
+        "Пиши дальше сразу после этих строк, не повторяя их, без вступления, резюме и "
+        f"нового плана.{_code_note(text)}{hint} Максимальная длина и плотность. Когда всё "
+        "задание выполнено — последней строкой <<<END>>>"
+    )
+
+
+def new_chat_continue_prompt(task: str, text: str, hint: str = "") -> str:
+    heads = outline(text, level=3)
+    heads_md = "\n".join(heads[-40:]) if heads else "(заголовков ещё нет)"
+    return (
+        "Ты продолжаешь ответ на задание, начатый в другом чате: канал оборвал ответ. "
+        "Задание:\n=====\n"
+        f"{task.strip()}\n=====\n\n"
+        f"Уже написано ≈{count_words(text)} слов. Готовые заголовки:\n{heads_md}\n\n"
+        "Последние строки перед обрывом:\n«««\n"
+        f"{tail_excerpt(text)}\n»»»\n\n"
+        "Пиши дальше сразу после этих строк: без повтора, без резюме и вступления, тот же "
+        f"стиль и плотность — это полный длинный ответ.{_code_note(text)}{hint} Когда всё "
+        "задание выполнено — последней строкой <<<END>>>"
+    )
 
 
 class WebChatClient:
@@ -233,21 +287,44 @@ class WebChatClient:
     def _is_error_answer(self, text: str) -> bool:
         return len(text) < 400 and any(r.search(text) for r in self._error_res)
 
-    def exchange(self, prompt: str) -> str:
+    def exchange(self, prompt: str, kind: str = "start") -> str:
         """Send one message and return the Markdown of the answer it produced."""
         for attempt in range(self.settings.busy_retries + 1):
             before_count, before_text = self.answer_state()
+            t0 = time.monotonic()
             self.send(prompt)
             self.wait_for_answer(before_count, before_text)
             md = self.extract_markdown()
             if not self._is_error_answer(md):
+                self._log(kind, md, time.monotonic() - t0)
                 return md
+            self._log(kind + ":error", md, time.monotonic() - t0)
             pause = self.settings.busy_retry_pause_s * (attempt + 1)
             console.print(
                 f"[yellow]Сервер ответил ошибкой: {md[:80]!r}. Повтор через {pause:.0f} с[/yellow]"
             )
             self.page.wait_for_timeout(int(pause * 1000))
         raise ChatError(f"Сервер стабильно отвечает ошибкой: {md[:200]!r}")
+
+    def _log(self, kind: str, md: str, seconds: float) -> None:
+        """One line per answer in work/stats.jsonl: helps to see the real length limits."""
+        now = datetime.now()
+        rec = {
+            "ts": now.isoformat(timespec="seconds"),
+            "hour": now.hour,
+            "provider": self.provider.name,
+            "kind": kind,
+            "chars": len(md),
+            "words": count_words(md),
+            "end": has_end(md),
+            "seconds": round(seconds, 1),
+        }
+        try:
+            self.settings.stats_file.parent.mkdir(parents=True, exist_ok=True)
+            with self.settings.stats_file.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def try_native_continue(self) -> bool:
         """Click the site's own 'Continue generating' button if it is shown."""
@@ -268,17 +345,32 @@ class WebChatClient:
         self,
         prompt: str,
         *,
+        preamble: str | None = None,
         with_contract: bool = True,
         max_continues: int | None = None,
+        continue_mode: str | None = None,
+        kind: str = "start",
     ) -> ChatTurn:
-        limit = self.settings.max_continues if max_continues is None else max_continues
-        full_prompt = f"{SYSTEM_CONTRACT}\n---\n\n{prompt}" if with_contract else prompt
-        chunk = self.exchange(full_prompt)
+        """Send a task and keep continuing until <<<END>>> (or no progress / limit).
+
+        preamble — a master prompt; it is repeated at the top of every new chat.
+        """
+        s = self.settings
+        limit = s.max_continues if max_continues is None else max_continues
+        mode = (continue_mode or s.continue_mode).lower()
+        if mode not in {"auto", "same_chat", "new_chat"}:
+            raise ValueError(f"continue_mode={mode!r}: ожидается auto | same_chat | new_chat")
+        contract = SYSTEM_CONTRACT if with_contract else None
+        # Without the contract the model never writes <<<END>>>, so only heuristics are left.
+        require_end = with_contract
+
+        chunk = self.exchange(compose(preamble, contract, prompt), kind)
         chunks = [chunk]
-        base = ""  # text gathered from earlier messages
-        current = chunk  # Markdown of the latest assistant message
-        continues = 0
+        first_len = max(len(chunk), 1)
+        base, current = "", chunk  # text before the latest message / the latest message
+        continues = new_chats = 0
         complete = True
+        use_new_chat = mode == "new_chat"
 
         def joined() -> str:
             return merge_chunks(base, current) if base else current
@@ -286,15 +378,18 @@ class WebChatClient:
         while True:
             if has_end(current):
                 break
+            whole = joined()
             cont = parse_continue(current)
-            if cont is None and not looks_truncated(joined()):
+            if cont is None and not require_end and not looks_truncated(whole):
                 break
             if continues >= limit:
                 complete = False
                 console.print(f"[yellow]Лимит продолжений ({limit}) исчерпан[/yellow]")
                 break
             continues += 1
-            if cont is None:
+            hint = f" Начни с: {cont['next']}." if cont and cont.get("next") else ""
+
+            if not use_new_chat and cont is None:
                 count, cur = self.answer_state()
                 if self.try_native_continue():
                     self.wait_for_answer(count, cur)
@@ -302,26 +397,49 @@ class WebChatClient:
                     chunk = self.extract_markdown()
                     chunks.append(chunk)
                     if new_count > count:
-                        base, current = joined(), chunk
+                        base, current = whole, chunk
                     else:  # the same message grew in place
                         current = chunk
                     continue
-            hint = f" Начни с: {cont['next']}." if cont and cont.get("next") else ""
-            follow = (
-                "Продолжай ровно с того места, где остановился, без повторов и вступлений."
-                f"{hint} Когда закончишь — последней строкой <<<END>>>"
-            )
-            chunk = self.exchange(follow)
-            chunks.append(chunk)
-            base, current = joined(), chunk
 
-        text = joined()
+            kept, dropped = cut_to_boundary(whole)
+            if dropped:
+                console.print(f"[dim]обрыв: отбрасываю недописанное ({len(dropped)} симв.)[/dim]")
+            if use_new_chat:
+                if not self.open_chat():
+                    raise NotLoggedIn("Не удалось открыть новый чат для продолжения")
+                new_chats += 1
+                msg = compose(preamble, contract, new_chat_continue_prompt(prompt, kept, hint))
+                chunk = self.exchange(msg, "continue_new_chat")
+            else:
+                chunk = self.exchange(same_chat_continue_prompt(kept, hint), "continue")
+            chunks.append(chunk)
+            base, current = kept, chunk
+            added = len(joined()) - len(kept)
+            console.print(
+                f"[cyan]продолжение {continues}[/cyan] "
+                f"{'новый чат' if use_new_chat else 'тот же чат'}: +{max(added, 0)} симв."
+            )
+
+            if added < s.min_progress_chars and not has_end(chunk):
+                if mode == "auto" and not use_new_chat:
+                    use_new_chat = True  # this chat is exhausted, try a long first slot
+                    continue
+                complete = False
+                console.print("[yellow]Продолжение не даёт нового текста — останавливаюсь[/yellow]")
+                break
+            short = len(chunk) < s.short_continue_ratio * first_len
+            if mode == "auto" and not use_new_chat and short:
+                console.print("[dim]продолжения короткие — дальше новые чаты[/dim]")
+                use_new_chat = True
+
         return ChatTurn(
             prompt=prompt,
-            response=strip_markers(text),
+            response=strip_markers(joined()),
             continues_used=continues,
             chunks=chunks,
             complete=complete,
+            new_chats=new_chats,
         )
 
 

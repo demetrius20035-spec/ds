@@ -5,7 +5,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from mock_chat import Scenario, start_server
+from mock_chat import Scenario, paragraph, start_server
 
 from ds_orchestrator.browser import open_page
 from ds_orchestrator.chat_client import WebChatClient
@@ -15,8 +15,13 @@ from ds_orchestrator.providers import get_provider
 
 
 @pytest.fixture()
-def env(tmp_path):
-    scenario = Scenario()
+def limits():
+    return {}
+
+
+@pytest.fixture()
+def env(tmp_path, limits):
+    scenario = Scenario(**limits)
     server, url = start_server(scenario)
     settings = Settings(
         root=tmp_path, work_dir=tmp_path / "work", out_dir=tmp_path / "out",
@@ -44,11 +49,37 @@ def test_simple_answer_skips_thinking(client):
     assert turn.continues_used == 0
 
 
-def test_long_answer_is_continued(client):
-    turn = client.ask("LONG")
-    assert turn.continues_used == 1
-    assert turn.response.startswith("# Глава")
-    assert "Конец главы." in turn.response and "<<<" not in turn.response
+def assert_paragraphs(text: str, total: int) -> None:
+    for k in range(1, total + 1):
+        assert text.count(f"Абзац {k}. ") == 1, f"абзац {k} встречается не один раз"
+        assert paragraph(k) in text, f"абзац {k} испорчен склейкой"
+    assert f"Абзац {total + 1}. " not in text and "<<<" not in text
+
+
+QWEN = {"first_limit": 6000, "next_limit": 1500}
+
+
+@pytest.mark.parametrize("limits", [QWEN])
+def test_cut_answer_auto_switches_to_new_chats(client, env):
+    turn = client.ask("PARAS 40")
+    assert_paragraphs(turn.response, 40)
+    assert turn.complete and turn.new_chats >= 1
+    assert env[0].chats == 1 + turn.new_chats
+
+
+@pytest.mark.parametrize("limits", [QWEN])
+def test_cut_answer_same_chat(client):
+    turn = client.ask("PARAS 20", continue_mode="same_chat", max_continues=20)
+    assert_paragraphs(turn.response, 20)
+    assert turn.new_chats == 0 and turn.continues_used >= 5
+
+
+@pytest.mark.parametrize("limits", [QWEN])
+def test_new_chat_mode_repeats_master_prompt(client, env):
+    turn = client.ask("PARAS 25", preamble="МАСТЕР-ПРОМПТ: пиши плотно", continue_mode="new_chat")
+    assert_paragraphs(turn.response, 25)
+    cont = [p for p in env[0].prompts if "Ты продолжаешь ответ" in p]
+    assert cont and all(p.startswith("МАСТЕР-ПРОМПТ") and "PARAS 25" in p for p in cont)
 
 
 def test_pause_longer_than_idle_is_not_cut(client):
@@ -90,3 +121,50 @@ def test_run_brief_end_to_end(env, tmp_path):
     n = len(scenario.prompts)
     run_brief(brief, settings, provider=spec)
     assert len(scenario.prompts) == n
+
+
+def test_master_prompt_files_and_named_scripts(env, tmp_path):
+    scenario, settings, spec = env
+    (tmp_path / "master.md").write_text("МАСТЕР: правила статьи", encoding="utf-8")
+    brief = tmp_path / "brief.yaml"
+    brief.write_text(
+        "name: art\nmaster_prompt: master.md\nassemble: raw\nchapters:\n"
+        "  - {id: s1, title: '§3', prompt: 'FILES напиши только §3'}\n"
+        "  - {id: code, title: Код, prompt: КОДФАЙЛЫ, run: [код_рисунки.py]}\n",
+        encoding="utf-8",
+    )
+    text = run_brief(brief, settings, provider=spec).read_text("utf-8")
+    assert all(p.startswith("МАСТЕР: правила статьи") for p in scenario.prompts)
+    assert "Уже написано" in scenario.prompts[-1] and "## 3. Объект" in scenario.prompts[-1]
+    assert text.startswith("## 3. Объект")
+    assert "Сводка выполнения" not in text and "Запуск:" not in text
+    assert "![Схема](art_files/code/рис_1.png)" in text
+    assert (settings.out_dir / "art_files" / "code" / "код_рисунки.py").exists()
+
+
+def test_chapter_dozhim_fills_thin_sections(env, tmp_path):
+    scenario, settings, spec = env
+    brief = tmp_path / "brief.yaml"
+    brief.write_text(
+        "name: dz\nassemble: raw\nchapters:\n"
+        "  - {id: p1, title: Часть 1, prompt: SECTIONS, min_words: 400}\n",
+        encoding="utf-8",
+    )
+    text = run_brief(brief, settings, provider=spec).read_text("utf-8")
+    intro = text.split("## 1. Введение")[1].split("## 2.")[0]
+    assert "словодопx0" in intro and "ДОПОЛНЕНИЕ" not in text
+    assert sum("ДОЖИМ" in p for p in scenario.prompts) >= 1
+
+
+def test_document_quotas_dozhim(env, tmp_path):
+    scenario, settings, spec = env
+    brief = tmp_path / "brief.yaml"
+    brief.write_text(
+        "name: dq\nassemble: raw\nquotas:\n  sections: {'1': 100}\nchapters:\n"
+        "  - {id: p1, title: Часть 1, prompt: SECTIONS}\n",
+        encoding="utf-8",
+    )
+    run_brief(brief, settings, provider=spec)
+    report = (settings.out_dir / "dq.metrics.md").read_text("utf-8")
+    assert "Дефициты" not in report
+    assert sum("ДОЖИМ" in p for p in scenario.prompts) == 1

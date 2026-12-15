@@ -10,6 +10,7 @@ CONTINUE_RE = re.compile(r"<<<\s*CONTINUE\b([^>]*)>>>", re.I | re.S)
 END_RE = re.compile(r"<<<\s*END\s*>>>", re.I)
 FENCE_LINE_RE = re.compile(r"^\s{0,3}(```|~~~)")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+FILE_HEAD_RE = re.compile(r"^#{1,4}\s*(?:ФАЙЛ|FILE)\s*:\s*`?([^`\n]+?)`?\s*$", re.I)
 _CONTINUE_PREAMBLE_RE = re.compile(
     r"^\s*(\*\*)?\s*(продолж\w*|continu\w*|далее|итак)[^\n]{0,80}:\s*(\*\*)?\s*\n",
     re.I,
@@ -42,13 +43,73 @@ def strip_markers(text: str) -> str:
     return text.strip()
 
 
-def open_fence(text: str) -> bool:
-    """True if the text ends inside an unclosed ``` code block."""
-    inside = False
+FENCE_OPEN_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*([^`\s]*)")
+
+
+def fence_state(text: str) -> tuple[str, str] | None:
+    """(fence, lang) of the code block the text ends inside, or None."""
+    current: tuple[str, str] | None = None
     for line in text.splitlines():
-        if FENCE_LINE_RE.match(line):
-            inside = not inside
-    return inside
+        m = FENCE_OPEN_RE.match(line)
+        if not m:
+            continue
+        fence, lang = m.group(1), m.group(2)
+        if current is None:
+            current = (fence, lang)
+        elif fence[0] == current[0][0] and len(fence) >= len(current[0]) and not lang:
+            current = None
+    return current
+
+
+def open_fence(text: str) -> bool:
+    """True if the text ends inside an unclosed code block."""
+    return fence_state(text) is not None
+
+
+_CLEAN_END = ".!?…»\"')]*`$:;"
+
+
+def _ends_cleanly(line: str) -> bool:
+    line = line.strip()
+    if not line:
+        return True
+    if re.match(r"^(\||```|~~~|#|>|---|\*\*\*)", line) or line.endswith("|"):
+        return True
+    return line[-1] in _CLEAN_END
+
+
+def cut_to_boundary(text: str) -> tuple[str, str]:
+    """Split a cut-off answer into (kept, dropped).
+
+    The channel cuts answers mid-word; the unfinished paragraph (or code line)
+    is dropped and the model is asked to rewrite it from its beginning.
+    """
+    t = strip_markers(text).rstrip()
+    lines = t.splitlines()
+    if not lines or _ends_cleanly(lines[-1]):
+        return t, ""
+    if open_fence(t):
+        idx = t.rfind("\n")
+        return (t[:idx].rstrip(), t[idx + 1 :]) if idx > 0 else (t, "")
+    idx = t.rfind("\n\n")
+    if idx > len(t) * 0.5:
+        return t[:idx].rstrip(), t[idx + 2 :]
+    # one huge paragraph: cut after the last finished sentence
+    ends = list(re.finditer(r"[.!?…](?=\s)", t))
+    if ends and ends[-1].end() > len(t) * 0.5:
+        k = ends[-1].end()
+        return t[:k], t[k:].strip()
+    return t, ""
+
+
+def tail_excerpt(text: str, max_chars: int = 700) -> str:
+    """Last lines of the text (starting at a line boundary) to quote in a continue prompt."""
+    t = text.rstrip()
+    if len(t) <= max_chars:
+        return t
+    piece = t[-max_chars:]
+    nl = piece.find("\n")
+    return piece[nl + 1 :] if 0 <= nl < max_chars // 2 else piece
 
 
 def looks_truncated(text: str, min_len: int = 800) -> bool:
@@ -63,12 +124,9 @@ def looks_truncated(text: str, min_len: int = 800) -> bool:
     if len(t) < min_len:
         return False
     last = t.splitlines()[-1].strip()
-    # Structural endings: table row, closing fence, heading, list item, quote, rule.
-    if re.match(r"^(\||```|~~~|#|>|---|\*\*\*)", last) or last.endswith("|"):
-        return False
     if re.match(r"^([-*+]|\d+[.)])\s", last):
         return False
-    return last[-1] not in ".!?…»\"')]*`$"
+    return not _ends_cleanly(last)
 
 
 def merge_chunks(prev: str, nxt: str, window: int = 400) -> str:
@@ -82,10 +140,15 @@ def merge_chunks(prev: str, nxt: str, window: int = 400) -> str:
     in_code = open_fence(prev)
     nxt = _CONTINUE_PREAMBLE_RE.sub("", nxt, count=1)
     if in_code:
-        # Models usually reopen the code block when asked to continue.
+        # Models usually reopen the code block (and repeat "# ФАЙЛ: x") when continuing.
         lines = nxt.splitlines()
-        if lines and FENCE_LINE_RE.match(lines[0]):
-            nxt = "\n".join(lines[1:])
+        k = 0
+        if lines and FILE_HEAD_RE.match(lines[0].strip()):
+            k = 1
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+        if k < len(lines) and FENCE_LINE_RE.match(lines[k]):
+            nxt = "\n".join(lines[k + 1 :])
     stripped = _strip_overlap(prev, nxt, window)
     if not stripped.strip():
         return prev
@@ -158,6 +221,9 @@ def normalize_chapter(md: str, min_level: int = 3) -> str:
 
 __all__ = [
     "END_MARKER",
+    "cut_to_boundary",
+    "fence_state",
+    "tail_excerpt",
     "has_end",
     "looks_truncated",
     "merge_chunks",
