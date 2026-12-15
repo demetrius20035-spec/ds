@@ -29,9 +29,9 @@ brief.yaml → orchestrator → браузер (Playwright) → веб-чат
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[export]"
-playwright install firefox      # или chromium
+# браузер не нужно ставить: по умолчанию используется ваш Chrome/Edge
 
-ds-login                         # один раз войти руками
+ds-login                         # откроет ваш Chrome/Edge — войдите (можно через Google), Enter
 ds-chat "Кратко опиши архитектуру оркестратора"
 ds-run examples/brief.yaml
 ```
@@ -100,21 +100,39 @@ chapters:
 
 ## Вход через Google
 
-Автоматизировать «Sign in with Google» нельзя: мешают капча, 2FA и антибот. К тому же Google
-часто вообще не пускает в браузер, которым управляет Playwright («браузер небезопасен»).
-Варианты по надёжности:
+Google не пускает в браузер, которым управляет Playwright («Возможно, этот браузер или
+приложение небезопасны»). Он видит флаги автоматизации (`navigator.webdriver = true`
+и т.п.), а Firefox от Playwright вдобавок нестандартная сборка. Флагами это надёжно не
+обойти, поэтому порядок другой:
 
-1. **Подключиться к своему Chrome (CDP).** Это обычный Chrome, Google его пускает.
-   ```powershell
-   & "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="F:\proj\ds\chrome_cdp"
-   ```
-   В этом окне один раз войдите в DeepSeek, окно не закрывайте, дальше:
-   `ds-run examples/brief.yaml --browser cdp`. Отдельный `--user-data-dir` обязателен: новые
-   версии Chrome не дают включать отладку на основном профиле.
-2. **Войти по почте/паролю или телефону** в профиле Playwright: `ds-login`.
-3. `ds-login --browser chrome` — установленный Google Chrome с отдельным профилем.
-4. Копия профиля Firefox (`scripts/copy_firefox_profile.ps1`). Работает не всегда:
-   у Playwright свой билд Firefox.
+1. Оркестратор запускает **ваш обычный Chrome** (или Edge, если Chrome нет) с отдельным
+   профилем `chrome_cdp/` и портом отладки.
+2. Вы входите через Google, пока программа к браузеру **не подключена**: для Google это
+   обычный Chrome.
+3. `ds-run` подключается к уже открытому окну по CDP, открывает свою вкладку и только
+   печатает запросы и читает ответы. `navigator.webdriver` при этом остаётся `false`.
+
+```powershell
+ds-login --provider qwen      # откроет Chrome на чате, войдите, Enter
+ds-run examples\referat\brief.yaml --provider qwen
+```
+
+Это режим по умолчанию, флаг `--browser cdp` можно не писать.
+
+- Вход сохраняется в `chrome_cdp/`. Если окно закрыть, `ds-run --browser cdp` сам
+  запустит Chrome с тем же профилем, и входить заново не придётся.
+- Ваш повседневный Chrome не затрагивается: профиль отдельный, их можно держать открытыми
+  одновременно. Отдельный профиль ещё и обязателен: Chrome 136+ не включает порт отладки
+  на основном профиле.
+- Chrome не нашёлся автоматически: `ds-login --browser cdp --exe "C:\...\chrome.exe"`
+  или `setx DS_CHROME_EXE "C:\...\chrome.exe"`. `ds-chrome` просто запускает такой браузер.
+- Пока идёт прогон, не печатайте во вкладке, которую открыл оркестратор. Остальными
+  вкладками пользоваться можно.
+- Порт отладки (`127.0.0.1:9222`) даёт программам на вашем компьютере полный доступ к этому
+  браузеру. Держите в профиле `chrome_cdp/` только чаты, не банк и не почту.
+
+Без Google: в профиле Playwright (`ds-login` без `--browser cdp`) можно войти по почте
+и паролю или по телефону, если аккаунт это позволяет.
 
 ## Свой сайт или поменялась вёрстка
 
@@ -152,6 +170,7 @@ ds-probe --provider deepseek --send "привет" # отправить, раз�
 | `ds-stats [--by-hour]` | Реальная длина ответов по сайтам и видам запросов |
 
 Общие флаги: `--provider`, `--browser firefox|chromium|chrome|cdp`, `--cdp-url`, `--profile`, `--headless`.
+`ds-chrome` — запустить свой Chrome/Edge с портом отладки (для `--browser cdp`).
 
 ## Переменные окружения
 
@@ -159,8 +178,9 @@ ds-probe --provider deepseek --send "привет" # отправить, раз�
 |---|---|---|
 | `DS_PROVIDER` | сайт из providers.yaml | `deepseek` |
 | `DS_PROVIDERS_FILE` | доп. файл с провайдерами | `./providers.yaml` |
-| `DS_BROWSER` | `firefox` / `chromium` / `chrome` / `cdp` | `firefox` |
+| `DS_BROWSER` | `cdp` (ваш Chrome/Edge) / `firefox` / `chromium` / `chrome` (под управлением Playwright, Google туда не пускает) | `cdp` |
 | `DS_CDP_URL` | адрес отладки Chrome | `http://127.0.0.1:9222` |
+| `DS_CHROME_EXE` | путь к chrome.exe / msedge.exe для cdp | ищется сам |
 | `DS_PROFILE` (`DS_FIREFOX_PROFILE`) | каталог профиля | `./browser_profile[_<браузер>]` |
 | `DS_HEADLESS` | без окна | выкл. |
 | `DS_MAX_CONTINUES` | макс. продолжений на ответ | `12` |

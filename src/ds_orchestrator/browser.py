@@ -7,6 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import Page, sync_playwright
 
+from .chrome import cdp_alive, launch_chrome
 from .config import Settings
 from .page_scripts import CLIPBOARD_HOOK_JS
 
@@ -17,12 +18,15 @@ def open_page(settings: Settings) -> Iterator[Page]:
 
     firefox / chromium / chrome — Playwright's own browser with a persistent profile
         (log in once with ds-login, cookies stay in the profile directory);
-    cdp — attach to a Chrome you started yourself with --remote-debugging-port.
-        Best option for Google sign-in, because it is a normal Chrome window.
+    cdp — attach to an ordinary Chrome/Edge with a debugging port (ds-chrome starts it,
+        and it is started here automatically if nothing answers on the port).
+        The only option that works with Google sign-in.
     """
     settings.ensure_dirs()
     with sync_playwright() as pw:
         if settings.browser == "cdp":
+            if not cdp_alive(settings):
+                launch_chrome(settings)
             browser = pw.chromium.connect_over_cdp(settings.cdp_url)
             context = browser.contexts[0] if browser.contexts else browser.new_context()
             page = context.new_page()

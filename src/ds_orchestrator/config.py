@@ -27,8 +27,9 @@ class Settings:
     provider: str = "deepseek"
     providers_file: Path | None = None
 
-    # firefox | chromium | chrome (installed Google Chrome) | cdp (attach to a running Chrome)
-    browser: str = "firefox"
+    # cdp (default) — your ordinary Chrome/Edge, started by us, attached over CDP: the only
+    #   mode where Google sign-in works; firefox | chromium | chrome — Playwright-driven.
+    browser: str = "cdp"
     cdp_url: str = "http://127.0.0.1:9222"
     browser_profile: Path | None = None
     headless: bool = False

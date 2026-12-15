@@ -23,6 +23,7 @@ dev = [
 
 [project.scripts]
 ds-login = "ds_orchestrator.cli:login_main"
+ds-chrome = "ds_orchestrator.cli:chrome_main"
 ds-run = "ds_orchestrator.cli:run_main"
 ds-chat = "ds_orchestrator.cli:chat_main"
 ds-probe = "ds_orchestrator.cli:probe_main"

@@ -11,6 +11,7 @@ from rich.panel import Panel
 
 from .browser import dump_debug, open_page
 from .chat_client import ChatError, WebChatClient
+from .chrome import cdp_alive, chrome_profile_dir, launch_chrome
 from .config import Settings
 from .export_docs import write_markdown
 from .metrics import measure
@@ -57,37 +58,64 @@ def _spec(s: Settings):
         sys.exit(1)
 
 
+def _wait_enter(text: str) -> None:
+    console.print(text)
+    try:
+        input()
+    except EOFError:
+        console.print("[red]Нет интерактивного ввода.[/red]")
+        sys.exit(1)
+
+
 def login_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Ручной вход в веб-чат")
     _common(parser)
+    parser.add_argument("--exe", help="Путь к chrome.exe / msedge.exe (для --browser cdp)")
     args = parser.parse_args(argv)
     settings = _settings(args)
     settings.headless = False
     spec = _spec(settings)
-    where = settings.cdp_url if settings.browser == "cdp" else settings.profile_dir
-    console.print(
-        Panel.fit(
-            "[bold]Вход — только руками[/bold] (Google OAuth, капчи и 2FA не автоматизируются)\n\n"
-            f"1. Откроется {settings.browser} на {spec.url}\n"
-            "2. Войдите (через Google, почту или телефон).\n"
-            "3. Дождитесь окна чата и нажмите Enter здесь.\n\n"
-            f"Профиль/подключение: [cyan]{where}[/cyan]\n"
-            "[dim]Если Google пишет «браузер небезопасен» — войдите по почте/паролю "
-            "или используйте --browser cdp (см. README).[/dim]",
-            title=f"ds-login · {spec.name}",
+
+    if settings.browser == "cdp":
+        # Sign in while NOTHING is attached to the browser: then Google sees a normal Chrome.
+        already = cdp_alive(settings)
+        info = launch_chrome(settings, url=spec.url, exe=args.exe)
+        console.print(
+            Panel.fit(
+                f"[bold]{info.get('Browser', 'Chrome')}[/bold] — обычный браузер, программа к нему "
+                "пока не подключена.\n\n"
+                + (f"Откройте в нём {spec.url}\n" if already else "")
+                + "1. Войдите (в том числе через Google).\n"
+                "2. Дождитесь окна чата и нажмите Enter здесь.\n"
+                "3. Окно браузера не закрывайте — ds-run подключится к нему.\n\n"
+                f"Профиль: [cyan]{chrome_profile_dir(settings)}[/cyan] (вход сохраняется в нём)",
+                title=f"ds-login · {spec.name} · cdp",
+            )
         )
-    )
+        _wait_enter("[yellow]Вход выполнен?[/yellow] Enter…")
+    else:
+        console.print(
+            Panel.fit(
+                "[bold]Вход — только руками[/bold] (капчи и 2FA не автоматизируются)\n\n"
+                f"1. Откроется {settings.browser} на {spec.url}\n"
+                "2. Войдите по почте/паролю или телефону.\n"
+                "3. Дождитесь окна чата и нажмите Enter здесь.\n\n"
+                f"Профиль: [cyan]{settings.profile_dir}[/cyan]\n"
+                "[yellow]Через Google здесь не войти[/yellow] («браузер небезопасен»): "
+                "для Google запустите [bold]ds-login[/bold] без --browser (ваш Chrome/Edge).",
+                title=f"ds-login · {spec.name}",
+            )
+        )
     with open_page(settings) as page:
         client = WebChatClient(page, settings, spec)
-        client.open_chat(wait_s=3)
-        console.print("\n[yellow]Выполните вход в окне браузера[/yellow], затем Enter…")
-        try:
-            input()
-        except EOFError:
-            console.print("[red]Нет интерактивного ввода.[/red]")
-            sys.exit(1)
+        if settings.browser != "cdp":
+            client.open_chat(wait_s=3)
+            _wait_enter("\n[yellow]Выполните вход в окне браузера[/yellow], затем Enter…")
         if client.is_logged_in() or client.open_chat():
-            console.print("[bold green]Сессия есть.[/bold green] Дальше: ds-chat / ds-run")
+            hint = ""
+            console.print(
+                f"[bold green]Сессия есть.[/bold green] Дальше: ds-chat{hint} / ds-run{hint}"
+            )
         else:
             shot = dump_debug(page, settings.debug_dir, f"login-{spec.name}")
             console.print(
@@ -96,6 +124,29 @@ def login_main(argv: list[str] | None = None) -> None:
                 + (f"\nСкриншот: {shot}.png" if shot else "")
             )
             sys.exit(2)
+
+
+def chrome_main(argv: list[str] | None = None) -> None:
+    """Start an ordinary Chrome/Edge with a debugging port and a separate profile."""
+    parser = argparse.ArgumentParser(description="Запустить свой Chrome/Edge для --browser cdp")
+    parser.add_argument("--exe", help="Путь к chrome.exe / msedge.exe")
+    parser.add_argument("--url", help="Что открыть (по умолчанию чат провайдера)")
+    _common(parser)
+    args = parser.parse_args(argv)
+    settings = _settings(args)
+    settings.browser = "cdp"
+    spec = _spec(settings)
+    try:
+        info = launch_chrome(settings, url=args.url or spec.url, exe=args.exe)
+    except (FileNotFoundError, RuntimeError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        sys.exit(1)
+    console.print(
+        f"[green]{info.get('Browser', 'Chrome')}[/green] слушает {settings.cdp_url}, "
+        f"профиль {chrome_profile_dir(settings)}\n"
+        "Войдите в чат в этом окне (Google работает), окно не закрывайте, затем:\n"
+        "  ds-run brief.yaml"
+    )
 
 
 def chat_main(argv: list[str] | None = None) -> None:
