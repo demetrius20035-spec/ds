@@ -97,6 +97,7 @@ class WebChatClient:
         self.provider = provider
         self._last_send = 0.0
         self._pending: dict[Request, float] = {}
+        self._started = 0  # generation requests seen so far
         self._completion_re = (
             re.compile(provider.completion_url) if provider.completion_url else None
         )
@@ -110,6 +111,7 @@ class WebChatClient:
     def _on_request(self, request: Request) -> None:
         if self._completion_re and self._completion_re.search(request.url):
             self._pending[request] = time.monotonic()
+            self._started += 1
 
     def _on_request_done(self, request: Request) -> None:
         self._pending.pop(request, None)
@@ -234,21 +236,35 @@ class WebChatClient:
         if not self._composer_text(box).strip():
             box.press_sequentially(text, delay=2)
         before = self.answer_state()
+        started, url = self._started, self.page.url
         self._submit(box)
         self._last_send = time.monotonic()
-        # Make sure it actually left: composer cleared or generation started.
+
+        def left() -> bool:
+            # Some sites (Qwen) first create the chat and change the URL, and start
+            # generating only seconds later: any of these signs means "sent".
+            if self._started > started or self.page.url != url or self.is_generating():
+                return True
+            box_now = self.composer()
+            if box_now is None or not self._composer_text(box_now).strip():
+                return True
+            return self.answer_state() != before
+
         for attempt in range(2):
-            deadline = time.monotonic() + 4
+            deadline = time.monotonic() + 12
             while time.monotonic() < deadline:
-                self.page.wait_for_timeout(250)
-                box_now = self.composer()
-                if box_now is None or not self._composer_text(box_now).strip():
+                self.page.wait_for_timeout(300)
+                if left():
                     return
-                if self.is_generating() or self.answer_state() != before:
-                    return
-            if attempt == 0:
-                console.print("[yellow]Сообщение не ушло, жму отправку ещё раз[/yellow]")
-                self._submit(box_now or box)
+            box_now = self.composer()
+            still_ours = box_now is not None and self._composer_text(box_now).strip()[:200] == (
+                text.strip()[:200]
+            )
+            if attempt == 0 and still_ours:
+                console.print("[yellow]Сообщение не ушло за 12 с, жму отправку ещё раз[/yellow]")
+                self._submit(box_now)
+            elif attempt == 0:
+                return  # the composer changed: the message has left, the site is just slow
         raise ChatError("Сообщение так и не отправилось (кнопка/Enter не сработали).")
 
     def wait_for_answer(self, before_count: int, before_text: str) -> None:

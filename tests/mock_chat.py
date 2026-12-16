@@ -83,7 +83,13 @@ async function send(text) {
 }
 box.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault(); const t = box.value; if (!t.trim()) return; box.value = ""; send(t);
+    e.preventDefault(); const t = box.value; if (!t.trim()) return;
+    if (t.includes("SLOWSEND")) {  // like Qwen: create the chat, change the URL, start later
+      setTimeout(() => history.pushState({}, "", "/c/" + chatId), 300);
+      setTimeout(() => { box.value = ""; send(t); }, 6000);
+      return;
+    }
+    box.value = ""; send(t);
   }
 });
 </script></body></html>"""

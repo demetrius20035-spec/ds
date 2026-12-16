@@ -305,7 +305,20 @@ def probe_main(argv: list[str] | None = None) -> None:
         )
         md = client.extract_markdown()
         (out_dir / f"{spec.name}-answer.md").write_text(md, encoding="utf-8")
-        console.print(Panel(md[:1500] or "(пусто)", title="Markdown ответа"))
+        for sel in spec.answer:
+            try:
+                n = page.locator(sel).count()
+            except Exception:
+                n = "?"
+            console.print(f"  answer после ответа {sel!r:60} → {n}")
+        fences = len(re.findall(r"^\s*```", md, re.M))
+        console.print(
+            f"Markdown: {len(md)} симв., блоков кода: {fences // 2}"
+            + ("" if fences else " [yellow](блоков кода не найдено)[/yellow]")
+        )
+        shown = md if len(md) <= 2500 else md[:1200] + "\n\n[…середина пропущена…]\n\n" + md[-1200:]
+        full = out_dir / f"{spec.name}-answer.md"
+        console.print(Panel(shown or "(пусто)", title=f"Markdown ответа (целиком: {full})"))
         if spec.completion_url:
             rx = re.compile(spec.completion_url)
             hits = [r for r in requests if rx.search(r)]
