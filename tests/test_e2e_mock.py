@@ -82,6 +82,12 @@ def test_new_chat_mode_repeats_master_prompt(client, env):
     assert cont and all(p.startswith("МАСТЕР-ПРОМПТ") and "PARAS 25" in p for p in cont)
 
 
+def test_slow_send_is_not_sent_twice(client, env):
+    turn = client.ask("SLOWSEND привет")
+    assert turn.response == "Привет! Это **ответ**."
+    assert sum("SLOWSEND" in p for p in env[0].prompts) == 1
+
+
 def test_pause_longer_than_idle_is_not_cut(client):
     turn = client.ask("PAUSE")
     assert "вторая часть после долгой паузы" in turn.response

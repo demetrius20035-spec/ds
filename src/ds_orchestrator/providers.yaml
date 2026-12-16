@@ -51,8 +51,8 @@ chatgpt:
   skip: ["pre button", "[class*='sticky']"]
   message_container: "[data-message-author-role='assistant']"
 
-# Ниже — НЕ проверенные шаблоны. Запустите `ds-probe --provider qwen --send "привет"`
-# и поправьте селекторы в своём ./providers.yaml.
+# Qwen: completion_url и поле ввода проверены на живом сайте; ответ находится
+# по [class*='markdown']; кнопка отправки не найдена — отправляем Enter.
 qwen:
   url: https://chat.qwen.ai/
   login_url_markers: ["/auth", "/login", "/signin"]
@@ -61,7 +61,7 @@ qwen:
   answer: [".response-message-content .markdown-content-container", "[class*='markdown']"]
   exclude_within: ["[class*='thinking']", "[class*='think']"]
   stop_button: ["[class*='stop']"]
-  completion_url: "/api/(v\\d+/)?chat/completions"
+  completion_url: "/api/v\\d+/chat/completions"   # проверено: POST /api/v2/chat/completions?chat_id=…
   error_patterns: ["rate limit", "try again"]
   code_lang: ["[class*='lang']"]
   skip: ["[class*='toolbar']"]
